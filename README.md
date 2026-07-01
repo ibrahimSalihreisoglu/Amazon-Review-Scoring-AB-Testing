@@ -1,10 +1,3 @@
-# Bootcamp-Projects
-
-## Genel Bakış
-Bu repo, bootcamp sürecinde geliştirdiğim projeleri içerir.  
-Her projede uçtan uca süreci (veri hazırlama, analiz, modelleme/değerlendirme ve çıkarımlar) dokümante ediyorum.
-
-## Projeler
 
 ### 1) Amazon Yorum Puanlama & Yorum Sıralama
 - Amaç: Ürün puanını zaman ağırlıklı hesaplamak ve yorumları en güvenilir şekilde sıralamak.
