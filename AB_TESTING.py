@@ -4,7 +4,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy import stats
-from statsmodels.stats.weightstats import DescrStatsW, CompareMeans
 
 FILE_PATH = Path(__file__).resolve().parent / "ab_testing.xlsx"
 ALPHA = 0.05
@@ -39,8 +38,12 @@ welch = stats.ttest_ind(x, y, equal_var=False)
 mean_diff = float(y.mean() - x.mean())
 
 # Welch-Satterthwaite confidence interval for (test mean - control mean).
-cm = CompareMeans(DescrStatsW(y), DescrStatsW(x))
-ci_low, ci_high = cm.tconfint_diff(alpha=ALPHA, usevar="unequal")
+var_x, var_y = x.var(ddof=1), y.var(ddof=1)
+se = np.sqrt(var_x / len(x) + var_y / len(y))
+a, b = var_x / len(x), var_y / len(y)
+df_welch = (a + b) ** 2 / (a ** 2 / (len(x) - 1) + b ** 2 / (len(y) - 1))
+critical = stats.t.ppf(1 - ALPHA / 2, df_welch)
+ci_low, ci_high = mean_diff - critical * se, mean_diff + critical * se
 
 # Mann-Whitney is reported as a sensitivity analysis; it tests rank/distribution
 # differences, not equality of arithmetic means.
