@@ -5,7 +5,9 @@
   - Average Rating ile Time-Weighted Rating karşılaştırması
   - `helpful_no` değişkeninin oluşturulması
   - `score_pos_neg_diff`, `score_average_rating` ve `wilson_lower_bound` hesaplanması
-  - WLB skoruna göre Top 20 yorumun seçilmesi
+  - Wilson lower bound skoruna göre Top 20 yorumun seçilmesi.
+  - Gün aralıkları çakışmayacak şekilde `[0,30)`, `[30,60)`, `[60,90)` ve `90+` olarak tanımlanır; boş aralıklar kalan ağırlıklar üzerinden normalize edilir.
+  - Fonksiyonlar global `df` yerine kendilerine verilen veri çerçevesini kullanır.
 - Dosyalar:
   - `amazon_review_project.py`
   - `amazon_review.csv`
@@ -16,8 +18,17 @@
   - Veri okuma (Excel: Control Group / Test Group)
   - Keşifsel analiz (özet istatistikler, ortalamalar)
   - Varsayım kontrolleri: Normallik (Shapiro), Varyans homojenliği (Levene)
-  - Uygun test seçimi: Student t-test / Welch t-test / Mann-Whitney U
-  - p-value’a göre sonuç yorumu ve öneri
+  - Ana karşılaştırma: Welch t-testi ve %95 güven aralığı (eşit varyans varsayımı gerektirmez).
+  - Mann–Whitney U yalnızca sıralama/dağılım farkı için duyarlılık analizi olarak raporlanır; ortalama farkı testi gibi yorumlanmaz.
 - Dosyalar:
   - `AB_TESTING.py`
   - `ab_testing.xlsx`
+
+
+## Kurulum
+
+```bash
+pip install -r requirements.txt
+python amazon_review_project.py
+python AB_TESTING.py
+```
