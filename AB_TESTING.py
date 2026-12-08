@@ -21,8 +21,10 @@ for name, frame in [("Control Group", control), ("Test Group", test)]:
         raise KeyError(f"'Purchase' column not found in {name}.")
     frame["Purchase"] = pd.to_numeric(frame["Purchase"], errors="coerce")
     frame.dropna(subset=["Purchase"], inplace=True)
-    if frame.empty:
-        raise ValueError(f"{name} has no valid Purchase observations.")
+    if len(frame) < 2:
+        raise ValueError(f"{name} needs at least two valid Purchase observations.")
+    if not np.isfinite(frame["Purchase"].to_numpy(dtype=float)).all():
+        raise ValueError(f"{name} Purchase values must be finite.")
 
 print("=== Group summaries ===")
 print(control["Purchase"].describe())
