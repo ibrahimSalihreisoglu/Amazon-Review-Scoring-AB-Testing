@@ -1,120 +1,70 @@
+"""A/B test analysis for the control and test bidding groups."""
+from pathlib import Path
 
-# GÖREV 1: Veriyi Hazırlama ve Analiz Etme
+import numpy as np
+import pandas as pd
+from scipy import stats
 
-# Adım 1: Excel dosyasını oku ve kontrol/test gruplarını ayır
-file_path = "ab_testing_data.xlsx"  # dosya adı farklıysa değiştir
-sheets = pd.read_excel(file_path, sheet_name=None)
+FILE_PATH = Path(__file__).resolve().parent / "ab_testing.xlsx"
+ALPHA = 0.05
+
+sheets = pd.read_excel(FILE_PATH, sheet_name=None)
+required_sheets = {"Control Group", "Test Group"}
+missing_sheets = required_sheets - set(sheets)
+if missing_sheets:
+    raise ValueError(f"Excel workbook is missing sheets: {sorted(missing_sheets)}")
 
 control = sheets["Control Group"].copy()
-test    = sheets["Test Group"].copy()
+test = sheets["Test Group"].copy()
+for name, frame in [("Control Group", control), ("Test Group", test)]:
+    if "Purchase" not in frame.columns:
+        raise KeyError(f"'Purchase' column not found in {name}.")
+    frame["Purchase"] = pd.to_numeric(frame["Purchase"], errors="coerce")
+    frame.dropna(subset=["Purchase"], inplace=True)
+    if len(frame) < 2:
+        raise ValueError(f"{name} needs at least two valid Purchase observations.")
+    if not np.isfinite(frame["Purchase"].to_numpy(dtype=float)).all():
+        raise ValueError(f"{name} Purchase values must be finite.")
 
-# Adım 2: Kontrol ve test grubunu analiz et (basit özet)
-print("=== GÖREV 1 / Adım 2: Kısa Analiz ===")
-print("Control shape:", control.shape)
-print("Test shape   :", test.shape)
-print("Control Purchase ort:", control["Purchase"].mean())
-print("Test Purchase ort   :", test["Purchase"].mean())
+print("=== Group summaries ===")
+print(control["Purchase"].describe())
+print(test["Purchase"].describe())
+print("Control mean:", control["Purchase"].mean())
+print("Test mean   :", test["Purchase"].mean())
 
-# Adım 3: Concat ile kontrol ve test verisini birleştir
-control["group"] = "control"
-test["group"]    = "test"
-df = pd.concat([control, test], ignore_index=True)
+# H0: population means are equal. H1: population means differ.
+# Welch's t-test is the default because it does not require equal variances.
+x = control["Purchase"].to_numpy(dtype=float)
+y = test["Purchase"].to_numpy(dtype=float)
+welch = stats.ttest_ind(x, y, equal_var=False)
+mean_diff = float(y.mean() - x.mean())
 
-print("\n=== GÖREV 1 / Adım 3: Birleşmiş veri (ilk 5 satır) ===")
-print(df.head())
+# Welch-Satterthwaite confidence interval for (test mean - control mean).
+var_x, var_y = x.var(ddof=1), y.var(ddof=1)
+se = np.sqrt(var_x / len(x) + var_y / len(y))
+a, b = var_x / len(x), var_y / len(y)
+df_welch = (a + b) ** 2 / (a ** 2 / (len(x) - 1) + b ** 2 / (len(y) - 1))
+critical = stats.t.ppf(1 - ALPHA / 2, df_welch)
+ci_low, ci_high = mean_diff - critical * se, mean_diff + critical * se
 
+# Mann-Whitney is reported as a sensitivity analysis; it tests rank/distribution
+# differences, not equality of arithmetic means.
+mw = stats.mannwhitneyu(x, y, alternative="two-sided")
 
-# GÖREV 2: A/B Testinin Hipotezinin Tanımlanması
+print("\n=== Primary result: Welch t-test ===")
+print(f"Mean difference (test - control): {mean_diff:.4f}")
+print(f"95% CI: [{ci_low:.4f}, {ci_high:.4f}]")
+print(f"Welch t={welch.statistic:.4f}, p={welch.pvalue:.6g}")
+print("\n=== Sensitivity analysis: Mann-Whitney U ===")
+print(f"U={mw.statistic:.2f}, p={mw.pvalue:.6g}")
 
-
-# Adım 1: Hipotezleri tanımla
-# H0: M1 = M2  (Kontrol ve test grubunun Purchase ortalamaları eşittir)
-# H1: M1 != M2 (Kontrol ve test grubunun Purchase ortalamaları eşit değildir)
-
-# Adım 2: Kontrol ve test grubunun Purchase ortalamalarını kontrol et
-print("\n=== GÖREV 2 / Adım 2: Purchase Ortalamaları ===")
-control_mean = control["Purchase"].mean()
-test_mean = test["Purchase"].mean()
-print("Control mean (Purchase):", control_mean)
-print("Test mean (Purchase)   :", test_mean)
-
-
-# GÖREV 3: Hipotez Testinin Gerçekleştirilmesi
-
-
-alpha = 0.05
-x = control["Purchase"]
-y = test["Purchase"]
-
-# Adım 1: Varsayım kontrolleri (Normallik + Varyans homojenliği)
-
-# Normallik testi (Shapiro) - her grup için ayrı
-# H0: Normal dağılım vardır
-# H1: Normal dağılım yoktur
-p_shapiro_control = stats.shapiro(x).pvalue
-p_shapiro_test    = stats.shapiro(y).pvalue
-
-# Varyans homojenliği (Levene)
-# H0: Varyanslar eşittir (homojen)
-# H1: Varyanslar eşit değildir
-p_levene = stats.levene(x, y).pvalue
-
-print("\n=== GÖREV 3 / Adım 1: Varsayım Testleri ===")
-print("Shapiro p (control):", p_shapiro_control)
-print("Shapiro p (test)   :", p_shapiro_test)
-print("Levene p           :", p_levene)
-
-# Adım 2: Varsayımlara göre uygun testi seç
-normality_ok = (p_shapiro_control > alpha) and (p_shapiro_test > alpha)
-variance_ok = (p_levene > alpha)
-
-# - Normallik sağlanıyorsa -> t-test (varyans eşitse Student, değilse Welch)
-# - Normallik sağlanmıyorsa -> Mann-Whitney U
-if normality_ok:
-    result = stats.ttest_ind(x, y, equal_var=variance_ok)
-
-    if variance_ok:
-        test_used = "Student t-test (varyanslar eşit)"
+if welch.pvalue < ALPHA:
+    if mean_diff > 0:
+        print("Conclusion: test group has a statistically higher mean Purchase.")
     else:
-        test_used = "Welch t-test (varyanslar eşit değil)"
-
-    p_value = result.pvalue
+        print("Conclusion: test group has a statistically lower mean Purchase.")
 else:
-    result = stats.mannwhitneyu(x, y, alternative="two-sided")
-    test_used = "Mann-Whitney U (non-parametrik)"
-    p_value = result.pvalue
+    print("Conclusion: insufficient evidence of a difference in mean Purchase.")
 
-# Adım 3: p-value ile anlamlı fark var mı yorumla
-print("\n=== GÖREV 3 / Adım 3: Hipotez Testi Sonucu ===")
-print("Kullanılan test:", test_used)
-print("p-value:", p_value)
-
-if p_value < alpha:
-    print("SONUÇ: İstatistiksel olarak anlamlı fark VAR (H0 reddedilir).")
-else:
-    print("SONUÇ: İstatistiksel olarak anlamlı fark YOK (H0 reddedilemez).")
-
-
-# GÖREV 4: Sonuçların Analizi
-
-# Adım 1: Hangi testi kullandın, neden?
-print("\n=== GÖREV 4 / Adım 1: Test Seçim Gerekçesi ===")
-if normality_ok and variance_ok:
-    print("Normallik sağlandı ve varyanslar homojen -> Student t-test kullanıldı.")
-elif normality_ok and not variance_ok:
-    print("Normallik sağlandı ama varyanslar homojen değil -> Welch t-test kullanıldı.")
-else:
-    print("Normallik sağlanmadı -> Mann-Whitney U kullanıldı.")
-
-# Adım 2: Müşteriye tavsiye
-print("\n=== GÖREV 4 / Adım 2: Tavsiye ===")
-print("Control Purchase ort:", control_mean)
-print("Test Purchase ort   :", test_mean)
-
-if p_value < alpha:
-    if test_mean > control_mean:
-        print("Test grubu anlamlı şekilde daha iyi -> Average Bidding (B) yayına alınabilir.")
-    else:
-        print("Test grubu anlamlı şekilde daha kötü -> Maximum Bidding (A) ile devam edin.")
-else:
-    print("Anlamlı fark yok -> Şimdilik A ile devam; test süresini uzatıp tekrar deneyin.")
+print("\nInterpretation note: statistical significance alone does not establish business value. "
+      "Check effect size, confidence interval, costs and experiment design before rollout.")

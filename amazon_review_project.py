@@ -1,72 +1,95 @@
-import pandas as pd
+"""Amazon review scoring: recency-weighted rating and helpful-review ranking."""
+from pathlib import Path
 import math
-df = pd.read_csv("/workspaces/Bootcamp-Projects/amazon_review.csv")
-#Görev 1:  AverageRating’igüncel yorumlara göre hesaplayınız ve var olan averageratingile kıyaslayınız.
 
-average_rating = df["overall"].mean()
+import numpy as np
+import pandas as pd
+from scipy.stats import norm
 
-def tarihe_göre_puan_ağırlıklı(data, w1=0.28, w2=0.26, w3=0.24, w4=0.22):
- return(
-    df.loc[df["day_diff"]<30,"overall"].mean()*w1+
-    df.loc[(df["day_diff"]>30)&(df["day_diff"]<60),"overall"].mean()*w2+
-    df.loc[(df["day_diff"]>60)&(df["day_diff"]<90),"overall"].mean()*w3+
-    df.loc[df["day_diff"]>90,"overall"].mean()*w4
-)
-weighted_rating= tarihe_göre_puan_ağırlıklı(df)
+DATA_PATH = Path(__file__).resolve().parent / "amazon_review.csv"
+df = pd.read_csv(DATA_PATH)
+
+required = {"overall", "day_diff", "total_vote", "helpful_yes", "reviewTime", "summary", "reviewText"}
+missing = required - set(df.columns)
+if missing:
+    raise KeyError(f"Dataset is missing required columns: {sorted(missing)}")
+
+for col in ["overall", "day_diff", "total_vote", "helpful_yes"]:
+    df[col] = pd.to_numeric(df[col], errors="coerce")
+
+df = df.dropna(subset=["overall", "day_diff", "total_vote", "helpful_yes"]).copy()
+if df.empty:
+    raise ValueError("No valid review rows remain after cleaning.")
+if not df["overall"].between(1, 5).all():
+    raise ValueError("Review scores must be between 1 and 5.")
+if (df["total_vote"] < df["helpful_yes"]).any():
+    raise ValueError("Found rows where helpful_yes exceeds total_vote.")
+
+# Task 1: weighted score using four non-overlapping recency windows.
+def time_weighted_rating(data, weights=(0.28, 0.26, 0.24, 0.22)):
+    weights = np.asarray(weights, dtype=float)
+    if len(weights) != 4 or np.any(weights < 0) or not np.isclose(weights.sum(), 1.0):
+        raise ValueError("weights must contain four non-negative values summing to 1.")
+    windows = [
+        data.loc[(data["day_diff"] >= 0) & (data["day_diff"] < 30), "overall"],
+        data.loc[(data["day_diff"] >= 30) & (data["day_diff"] < 60), "overall"],
+        data.loc[(data["day_diff"] >= 60) & (data["day_diff"] < 90), "overall"],
+        data.loc[data["day_diff"] >= 90, "overall"],
+    ]
+    means = np.array([window.mean() if not window.empty else np.nan for window in windows])
+    active = ~np.isnan(means)
+    if not active.any():
+        raise ValueError("No reviews fall into the configured day_diff windows.")
+    active_weights = weights[active] / weights[active].sum()
+    return float(np.dot(means[active], active_weights))
+
+
+average_rating = float(df["overall"].mean())
+weighted_rating = time_weighted_rating(df)
 comparison = pd.DataFrame({
-    "metric": ["Average Rating (tüm yorumlar)", "Time-Weighted Rating (güncel ağırlıklı)"],
-    "value": [average_rating, weighted_rating]
+    "metric": ["Average Rating (all reviews)", "Time-Weighted Rating"],
+    "value": [average_rating, weighted_rating],
 })
-comparison["difference"] = comparison["value"] - average_rating
-comparison
+comparison["difference_vs_average"] = comparison["value"] - average_rating
 
-#Görev 2:  Ürün için ürün detay sayfasında görüntülenecek 20 review’ibelirleyiniz
-df["helpful_no"]=df["total_vote"]-df["helpful_yes"]
-
-def score_pos_neg_diff(up, down):
-    return up - down
-
-df["score_pos_neg_diff"] = df.apply(
-    lambda x: score_pos_neg_diff(x["helpful_yes"], x["helpful_no"]),
-    axis=1)
-
-
-def score_average_rating(up, down):
-    total = up + down
-    return 0 if total == 0 else up / total
-
-df["score_average_rating"] = df.apply(
-    lambda x: score_average_rating(x["helpful_yes"], x["helpful_no"]),
-    axis=1)
+# Task 2: rank reviews with Wilson lower bound.
+df["helpful_no"] = df["total_vote"] - df["helpful_yes"]
+total_votes = df["helpful_yes"] + df["helpful_no"]
+df["score_pos_neg_diff"] = df["helpful_yes"] - df["helpful_no"]
+df["score_average_rating"] = np.divide(
+    df["helpful_yes"], total_votes,
+    out=np.zeros(len(df), dtype=float), where=total_votes.to_numpy() != 0,
+)
 
 
 def wilson_lower_bound(up, down, confidence=0.95):
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between 0 and 1.")
     n = up + down
-    if n == 0:
-        return 0
-
-    z = 1.959963984540054  
+    if n <= 0:
+        return 0.0
+    z = norm.ppf(1 - (1 - confidence) / 2)
     phat = up / n
+    denominator = 1 + z * z / n
+    centre = phat + z * z / (2 * n)
+    margin = z * math.sqrt((phat * (1 - phat) + z * z / (4 * n)) / n)
+    return (centre - margin) / denominator
 
-    return (phat + z*z/(2*n) - z*math.sqrt((phat*(1-phat) + z*z/(4*n))/n)) / (1 + z*z/n)
 
-df["wilson_lower_bound"] = df.apply(
-    lambda x: wilson_lower_bound(x["helpful_yes"], x["helpful_no"]),
-    axis=1)
+df["wilson_lower_bound"] = [
+    wilson_lower_bound(up, down)
+    for up, down in zip(df["helpful_yes"], df["helpful_no"])
+]
+top20 = df.sort_values(
+    ["wilson_lower_bound", "total_vote"], ascending=[False, False]
+).head(20)
 
-top20 = df.sort_values("wilson_lower_bound", ascending=False).head(20)
-
-top20[[
-    "reviewTime", "day_diff", "overall",
-    "helpful_yes", "helpful_no", "total_vote",
-    "score_pos_neg_diff", "score_average_rating", "wilson_lower_bound",
-    "summary", "reviewText"
-]]
 print("Average Rating:", average_rating)
-print("\nKarşılaştırma:")
-print(comparison)
-
-# Top 20 yorumu yazdırmak için (WLB varsa)
-top20 = df.sort_values("wilson_lower_bound", ascending=False).head(20)
-print("\nTop 20 (WLB):")
-print(top20[["overall","helpful_yes","helpful_no","wilson_lower_bound","summary"]].to_string(index=False))
+print("Time-Weighted Rating:", weighted_rating)
+print("\nComparison:")
+print(comparison.to_string(index=False))
+print("\nTop 20 reviews (Wilson lower bound):")
+print(top20[[
+    "reviewTime", "overall", "helpful_yes", "helpful_no", "total_vote",
+    "score_pos_neg_diff", "score_average_rating", "wilson_lower_bound", "summary"
+]].to_string(index=False))
